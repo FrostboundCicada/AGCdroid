@@ -1,0 +1,185 @@
+name: Build AGCdroid kernel module
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "Exact branch, tag, or commit of the OnePlus SM8750 6.6.118 kernel source"
+        required: true
+        default: "oneplus/sm8750_b_16.0.0_oneplus_13_6.6.118"
+        type: string
+      expected_kernel_release:
+        description: "Must exactly match uname -r on the target phone"
+        required: true
+        default: "6.6.118-android15-8-g29d86c5fc9dd-abogki428889875-4k"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agcdroid-kagc-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout AGCdroid
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio flex git libelf-dev libncurses-dev \
+            libssl-dev pahole python3 python-is-python3 rsync unzip wget curl kmod
+
+      - name: Validate supplied kernel config
+        id: config
+        env:
+          EXPECTED_RELEASE: ${{ inputs.expected_kernel_release }}
+        run: |
+          set -euo pipefail
+          CONFIG="$GITHUB_WORKSPACE/kernel-config/.config"
+          if [[ ! -s "$CONFIG" ]]; then
+            echo "::error::Missing kernel-config/.config. Add the target kernel's config exported from /proc/config.gz before running this workflow."
+            exit 1
+          fi
+          grep -qx 'CONFIG_MODULES=y' "$CONFIG" || {
+            echo "::error::CONFIG_MODULES=y is required"; exit 1;
+          }
+          grep -qx 'CONFIG_MODVERSIONS=y' "$CONFIG" || {
+            echo "::error::CONFIG_MODVERSIONS=y is required for this target"; exit 1;
+          }
+          echo "config_path=$CONFIG" >> "$GITHUB_OUTPUT"
+          echo "Expected running kernel: $EXPECTED_RELEASE"
+
+      - name: Fetch matching kernel source
+        env:
+          KERNEL_REF: ${{ inputs.kernel_ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/kernel-workspace"
+          cd "$GITHUB_WORKSPACE/kernel-workspace"
+          git init common
+          git -C common remote add origin https://github.com/cctv18/android_kernel_common_oneplus_sm8750.git
+          git -C common fetch --depth=1 origin "$KERNEL_REF"
+          git -C common checkout --detach FETCH_HEAD
+          echo "KERNEL_SOURCE_SHA=$(git -C common rev-parse HEAD)" >> "$GITHUB_ENV"
+          test -f common/Makefile
+          grep -q '^VERSION = 6$' common/Makefile
+          grep -q '^PATCHLEVEL = 6$' common/Makefile
+          grep -q '^SUBLEVEL = 118$' common/Makefile
+
+      - name: Download the matching LLVM 18 toolchain
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel-workspace"
+          mkdir -p clang18
+          wget -q https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip -O clang.zip
+          unzip -q clang.zip -d clang18
+          rm clang.zip
+          wget -q https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip -O build-tools.zip
+          unzip -q build-tools.zip
+          rm build-tools.zip
+          echo "$GITHUB_WORKSPACE/kernel-workspace/clang18/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/kernel-workspace/build-tools/bin" >> "$GITHUB_PATH"
+          clang --version
+          ld.lld --version
+
+      - name: Prepare the kernel build configuration
+        env:
+          EXPECTED_RELEASE: ${{ inputs.expected_kernel_release }}
+        working-directory: kernel-workspace/common
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp "$GITHUB_WORKSPACE/kernel-config/.config" out/.config
+          make O=out ARCH=arm64 LLVM=1 olddefconfig
+          grep -qx 'CONFIG_MODULES=y' out/.config
+          grep -qx 'CONFIG_MODVERSIONS=y' out/.config
+          ACTUAL_RELEASE="$(make -s O=out ARCH=arm64 LLVM=1 kernelrelease)"
+          echo "Expected release: $EXPECTED_RELEASE"
+          echo "Configured release: $ACTUAL_RELEASE"
+          if [[ "$ACTUAL_RELEASE" != "$EXPECTED_RELEASE" ]]; then
+            echo "::error::Kernel release mismatch. Refusing to build a module for a different kernel."
+            exit 1
+          fi
+          {
+            echo "CONFIG_MODULES:"
+            grep '^CONFIG_MODULES=' out/.config
+            echo "CONFIG_MODVERSIONS:"
+            grep '^CONFIG_MODVERSIONS=' out/.config
+            echo "CONFIG_LOCALVERSION:"
+            grep '^CONFIG_LOCALVERSION=' out/.config || true
+            echo "CONFIG_LOCALVERSION_AUTO:"
+            grep '^CONFIG_LOCALVERSION_AUTO=' out/.config || true
+          } > "$GITHUB_WORKSPACE/kernel-workspace/config-check.txt"
+
+      - name: Build the kernel and Module.symvers
+        working-directory: kernel-workspace/common
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- Image modules
+          test -s out/Module.symvers
+          test -s out/include/config/auto.conf
+          echo "Kernel build completed; Module.symvers is present."
+
+      - name: Prepare pinned KMSDK and AGCdroid dependencies
+        run: |
+          set -euo pipefail
+          SDK_REV="$(tr -d '[:space:]' < .sdk-version)"
+          git clone https://github.com/Dere3046/KMSDK.git .sdk
+          git -C .sdk checkout --detach "$SDK_REV"
+          bash ./.sdk/scripts/sdk install
+          test -s deps/KallRecon/deps.mk
+
+      - name: Build kagc.ko against the prepared kernel
+        env:
+          EXPECTED_RELEASE: ${{ inputs.expected_kernel_release }}
+        run: |
+          set -euo pipefail
+          KERNEL_DIR="$GITHUB_WORKSPACE/kernel-workspace/common/out"
+          make -C "$GITHUB_WORKSPACE" KDIR="$KERNEL_DIR" VER=android15-6.6.118
+          MODULE="$(find "$GITHUB_WORKSPACE/out/android15-6.6.118" -type f -name kagc.ko -print -quit)"
+          if [[ -z "$MODULE" ]]; then
+            echo "::error::kagc.ko was not produced"
+            find "$GITHUB_WORKSPACE/out" -maxdepth 4 -type f -print || true
+            exit 1
+          fi
+          VERMAGIC="$(modinfo -F vermagic "$MODULE")"
+          MODULE_RELEASE="${VERMAGIC%% *}"
+          echo "Module vermagic: $VERMAGIC"
+          if [[ "$MODULE_RELEASE" != "$EXPECTED_RELEASE" ]]; then
+            echo "::error::Module vermagic does not match the target kernel release"
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp "$MODULE" "$GITHUB_WORKSPACE/artifacts/kagc.ko"
+          cp "$KERNEL_DIR/Module.symvers" "$GITHUB_WORKSPACE/artifacts/Module.symvers"
+          cp "$KERNEL_DIR/.config" "$GITHUB_WORKSPACE/artifacts/kernel.config"
+          {
+            echo "Expected kernel release: $EXPECTED_RELEASE"
+            echo "Module vermagic: $VERMAGIC"
+            echo "Kernel source repository: https://github.com/cctv18/android_kernel_common_oneplus_sm8750"
+            echo "Kernel source ref: ${{ inputs.kernel_ref }}"
+            echo "Kernel source commit: $KERNEL_SOURCE_SHA"
+            echo "AGCdroid commit: $GITHUB_SHA"
+            echo "KMSDK commit: $SDK_REV"
+            echo "KallRecon commit: $(git -C deps/KallRecon rev-parse HEAD)"
+            echo "Compiler: $(clang --version | head -n1)"
+            sha256sum "$GITHUB_WORKSPACE/artifacts/kagc.ko"
+          } > "$GITHUB_WORKSPACE/artifacts/build-info.txt"
+
+      - name: Upload kagc.ko and build metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: kagc-6.6.118
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
