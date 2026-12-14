@@ -6,7 +6,7 @@ on:
       kernel_ref:
         description: "Exact branch, tag, or commit of the OnePlus SM8750 6.6.118 kernel source"
         required: true
-        default: "oneplus/sm8750_b_16.0.0_oneplus_13_6.6.118"
+        default: "2a4726b11594dd57d0779d2685fad5c81e5ed553"
         type: string
       expected_kernel_release:
         description: "Must exactly match uname -r on the target phone"
@@ -88,6 +88,7 @@ jobs:
           rm build-tools.zip
           echo "$GITHUB_WORKSPACE/kernel-workspace/clang18/bin" >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/kernel-workspace/build-tools/bin" >> "$GITHUB_PATH"
+          export PATH="$GITHUB_WORKSPACE/kernel-workspace/clang18/bin:$GITHUB_WORKSPACE/kernel-workspace/build-tools/bin:$PATH"
           clang --version
           ld.lld --version
 
@@ -144,6 +145,7 @@ jobs:
           EXPECTED_RELEASE: ${{ inputs.expected_kernel_release }}
         run: |
           set -euo pipefail
+          SDK_REV="$(tr -d '[:space:]' < .sdk-version)"
           KERNEL_DIR="$GITHUB_WORKSPACE/kernel-workspace/common/out"
           make -C "$GITHUB_WORKSPACE" KDIR="$KERNEL_DIR" VER=android15-6.6.118
           MODULE="$(find "$GITHUB_WORKSPACE/out/android15-6.6.118" -type f -name kagc.ko -print -quit)"
