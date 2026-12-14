@@ -100,10 +100,10 @@ jobs:
           set -euo pipefail
           mkdir -p out
           cp "$GITHUB_WORKSPACE/kernel-config/.config" out/.config
-          make O=out ARCH=arm64 LLVM=1 olddefconfig
+          make O=out ARCH=arm64 LLVM=1 LOCALVERSION= olddefconfig
           grep -qx 'CONFIG_MODULES=y' out/.config
           grep -qx 'CONFIG_MODVERSIONS=y' out/.config
-          ACTUAL_RELEASE="$(make -s O=out ARCH=arm64 LLVM=1 kernelrelease)"
+          ACTUAL_RELEASE="$(make -s O=out ARCH=arm64 LLVM=1 LOCALVERSION= kernelrelease)"
           echo "Expected release: $EXPECTED_RELEASE"
           echo "Configured release: $ACTUAL_RELEASE"
           if [[ "$ACTUAL_RELEASE" != "$EXPECTED_RELEASE" ]]; then
@@ -147,7 +147,7 @@ jobs:
           set -euo pipefail
           SDK_REV="$(tr -d '[:space:]' < .sdk-version)"
           KERNEL_DIR="$GITHUB_WORKSPACE/kernel-workspace/common/out"
-          make -C "$GITHUB_WORKSPACE" KDIR="$KERNEL_DIR" VER=android15-6.6.118
+          make -C "$GITHUB_WORKSPACE" KDIR="$KERNEL_DIR" LOCALVERSION= VER=android15-6.6.118
           MODULE="$(find "$GITHUB_WORKSPACE/out/android15-6.6.118" -type f -name kagc.ko -print -quit)"
           if [[ -z "$MODULE" ]]; then
             echo "::error::kagc.ko was not produced"
