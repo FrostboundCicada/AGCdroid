@@ -125,7 +125,7 @@ jobs:
         working-directory: kernel-workspace/common
         run: |
           set -euo pipefail
-          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 \
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LOCALVERSION= \
             CROSS_COMPILE=aarch64-linux-gnu- Image modules
           test -s out/Module.symvers
           test -s out/include/config/auto.conf
